@@ -113,6 +113,10 @@ tilt_back = kp2
 # Or the mouse as the touchpad, for touch Create Mode: move = finger, left button = press,
 # wheel = spread/pinch (size), ctrl + wheel = twist (rotate)
 # mouse_to_joystick = touchpad
+# Or a PlayStation Move pointed by the mouse (Move Pack): move = point, left = T (trigger),
+# right = Move button, middle = Cross, wheel or comma/period = twist; capture with F7.
+# The controller's touchpad points it too: one finger = point, two fingers up/down = twist
+# move_from_mouse = on
 mouse_movement_params = 0.5, 1, 0.125
 r1 = leftbutton
 r2 = rightbutton

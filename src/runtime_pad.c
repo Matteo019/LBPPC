@@ -79,6 +79,12 @@ static uint8_t connected_count;
 static uint64_t last_mouse_sample_us; /* CNV-003: dt since the previous mouse-to-stick sample */
 static double smoothed_mouse_stick_x, smoothed_mouse_stick_y; /* mouse_to_axis's EMA state */
 
+#define MOVE_ROLL_STEP 0.1745f /* 10 degrees a wheel step */
+#define MOVE_ROLL_KEY_RATE 3.5f /* radians a second, comma/period held */
+#define MOVE_POINTER_SCALE 0.001f /* pointer units (-1..1) per mouse count, times mouse_movement_params' speed */
+#define MOVE_TOUCH_REACH 1.2f   /* pointer units across the controller's touchpad */
+static pthread_mutex_t move_lock=PTHREAD_MUTEX_INITIALIZER;
+static RuntimeMovePointer move_state;
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u; }
 static uint8_t trigger(int16_t v) { int x=v>>7; return (uint8_t)(x<0 ? 0 : x>255 ? 255 : x); }
 static uint16_t touch_axis(float v, int max) {
@@ -543,7 +549,7 @@ static void ensure_config_loaded(void) {
         free(fresh);
         puts("Input config: using built-in defaults");
     }
-    bbgpu_input_configure(loaded_config ? loaded_config->mouse.stick!=0 : 0,
+    bbgpu_input_configure(loaded_config ? (loaded_config->mouse.stick!=0 || loaded_config->mouse.move) : 0,
                           loaded_config ? loaded_config->toggle_scancode : default_config.toggle_scancode,
                           loaded_config ? loaded_config->reload_scancode : default_config.reload_scancode);
 }
@@ -563,7 +569,7 @@ static void reload_config_if_requested(void) {
         free(old);
         if (fresh->warnings) printf("Input config: %s reloaded, %u line(s) ignored (see above)\n",path,fresh->warnings);
         else printf("Input config: %s reloaded\n",path);
-        bbgpu_input_configure(loaded_config->mouse.stick!=0,loaded_config->toggle_scancode,loaded_config->reload_scancode);
+        bbgpu_input_configure(loaded_config->mouse.stick!=0 || loaded_config->mouse.move,loaded_config->toggle_scancode,loaded_config->reload_scancode);
     } else {
         free(fresh);
     }
@@ -577,6 +583,63 @@ static const InputConfig *active_config(void) {
 }
 
 static int sampling_for_dialog; /* sample_host reads the pad even while the overlay has it */
+/* move_from_mouse: one pad sample's worth of the Move pointer (runtime_move_pointer).
+ *   - mouse: moves it once a game frame by that frame's motion (bbgpu_mouse_frame, as the
+ *     touchpad finger does); the wheel twists it, MOVE_ROLL_STEP a step;
+ *   - the controller's touchpad: one finger slides it (MOVE_TOUCH_REACH pointer widths across the
+ *     pad), two fingers sliding up or down twist it (half a turn across the pad's height); its
+ *     touches then go to the Move, not to the game;
+ *   - comma and period, held, twist it (MOVE_ROLL_KEY_RATE).
+ * The twist has no stop: it goes all the way round as often as wanted. */
+static void move_pointer_sample(PadData *d, const InputConfig *cfg, const HostState *host, const BbMouseInput *mouse) {
+    float dx=0.0f, dy=0.0f, droll=0.0f;
+
+    static BbMouseFrame move_frame; static int move_active;
+    BbMouseFrame frame; bbgpu_mouse_frame(&frame);
+    if (!move_active) { move_frame=frame; move_active=1; }
+    if (frame.frame!=move_frame.frame) {
+        const float k=MOVE_POINTER_SCALE*cfg->mouse.speed;
+        dx+=(float)(frame.dx-move_frame.dx)*input_mouse_scale_x(&cfg->mouse)*k;
+        dy+=(float)(frame.dy-move_frame.dy)*input_mouse_scale_y(&cfg->mouse)*k;
+        droll+=(float)(frame.wheel-move_frame.wheel)*MOVE_ROLL_STEP; /* up: counterclockwise from behind */
+        move_frame=frame;
+    }
+
+    static int touch_fingers; static float touch_x[2], touch_y[2];
+    const int fingers=d->touch_count;
+    if (fingers && fingers==touch_fingers) {
+        if (fingers==1) {
+            dx+=((float)d->touches[0].x-touch_x[0])/1919.0f*MOVE_TOUCH_REACH;
+            dy+=((float)d->touches[0].y-touch_y[0])/942.0f*MOVE_TOUCH_REACH;
+        } else {
+            const float before=(touch_y[0]+touch_y[1])*0.5f;
+            const float now_y=((float)d->touches[0].y+(float)d->touches[1].y)*0.5f;
+            droll-=(now_y-before)/942.0f*3.1416f; /* up: counterclockwise, as the wheel */
+        }
+    }
+    touch_fingers=fingers;
+    for (int i=0;i<fingers && i<2;++i) { touch_x[i]=d->touches[i].x; touch_y[i]=d->touches[i].y; }
+    if (fingers) d->touch_count=0;
+
+    static uint64_t keys_us;
+    const float key_dt=keys_us && d->timestamp>keys_us ? (float)(d->timestamp-keys_us)*1e-6f : 0.0f;
+    keys_us=d->timestamp;
+    if (host->keys && !sampling_for_dialog) {
+        if (host->keys[SDL_SCANCODE_PERIOD]) droll-=MOVE_ROLL_KEY_RATE*key_dt;
+        if (host->keys[SDL_SCANCODE_COMMA]) droll+=MOVE_ROLL_KEY_RATE*key_dt;
+    }
+
+    pthread_mutex_lock(&move_lock);
+    move_state.x=fminf(1.0f,fmaxf(-1.0f,move_state.x+dx));
+    move_state.y=fminf(1.0f,fmaxf(-1.0f,move_state.y-dy)); /* screen down is pointer down */
+    move_state.roll=remainderf(move_state.roll+droll,6.2832f);
+    move_state.pad_buttons=d->buttons;
+    move_state.mouse_buttons=mouse->captured ? mouse->buttons : 0;
+    move_state.captured=mouse->captured;
+    move_state.timestamp=d->timestamp;
+    pthread_mutex_unlock(&move_lock);
+}
+
 static void sample_host(PadData *d) {
     memset(d,0,sizeof(*d));
     d->left_x=d->left_y=d->right_x=d->right_y=128;
@@ -748,6 +811,16 @@ static void sample_host(PadData *d) {
                       +injected_tilt[1];
     motion_virtual_tilt(&motion,roll,pitch,dt);
     motion_fill(&motion,d->orientation,d->acceleration,d->angular_velocity);
+
+    if (cfg->mouse.move) move_pointer_sample(d,cfg,&host,&mouse);
+}
+
+int runtime_move_pointer(RuntimeMovePointer *out) {
+    if (!active_config()->mouse.move) return 0;
+    pthread_mutex_lock(&move_lock);
+    *out=move_state;
+    pthread_mutex_unlock(&move_lock);
+    return 1;
 }
 
 /* BB_PAD_FILE=<file>: scripted input for automated runs. The file holds whitespace-separated

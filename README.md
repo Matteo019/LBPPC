@@ -70,6 +70,19 @@ The full guide is at [lbppc.com/getting-started](https://lbppc.com/getting-start
 - **Motion:** a DualShock 4, DualSense or Switch Pro controller tilts Sackboy's head as on PS4. Without one, the
   number pad tilts it (4 left, 6 right, 8 forward, 2 back).
 - **Mouse:** off in 0.1.0. Using the mouse as the touchpad, for touch Create Mode, is planned.
+- **PlayStation Move (Move Pack levels):** with `move_from_mouse = on` in `input.ini`, the game sees a Move
+  controller and a PlayStation Camera, and the Move is pointed and twisted without either:
+
+  | Move | Controller | Mouse (captured with F7) | Keyboard |
+  |---|---|---|---|
+  | Point | one finger on the touchpad | move | |
+  | Twist | two fingers up or down on the touchpad | wheel | `,` and `.` held |
+  | T (trigger, grab) | R2 | left button | |
+  | Move button | touchpad click or R3 | right button | |
+  | Select | L3 | | |
+
+  The face buttons and Options are the Move's own. While the option is on, the controller's touchpad is the
+  Move's, not the game's. See [docs/move-mouse-research.md](docs/move-mouse-research.md) for how it works.
 
 ## Known issues
 
