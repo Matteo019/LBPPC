@@ -71,9 +71,19 @@ The full guide is at [lbppc.com/getting-started](https://lbppc.com/getting-start
   number pad tilts it (4 left, 6 right, 8 forward, 2 back).
 - **Mouse:** off in 0.1.0. Using the mouse as the touchpad, for touch Create Mode, is planned.
 - **PlayStation Move (Move Pack levels):** with `move_from_mouse = on` in `input.ini`, the game sees a Move
-  controller and a PlayStation Camera, and the Move is pointed and twisted without either:
+  controller and a PlayStation Camera, and the Move is pointed and twisted without either. It works on the
+  touchpad of a **DualSense** or **DualShock 4** (Sony's wireless controllers), with no mouse needed, and on a
+  mouse or a laptop's touchpad.
 
-  | Move | Controller | Mouse (captured with F7) | Keyboard |
+  To turn it on:
+  1. Open `input.ini` next to `LBPPC.exe` and add the line `move_from_mouse = on` (the default file has it
+     commented out in its Mouse section: remove the `#`).
+  2. Optional, if you use a mouse: put a `#` before `r1 = leftbutton` and `r2 = rightbutton`, so a click
+     is not also R1 or R2.
+  3. Start the game (or press F8 in game to reload `input.ini`). The Move icon at the bottom right shows
+     without a red X: the Move is connected and tracked.
+
+  | Move | DualSense / DualShock 4 | Mouse (captured with F7) | Keyboard |
   |---|---|---|---|
   | Point | one finger on the touchpad | move | |
   | Twist | two fingers up or down on the touchpad | wheel | `,` and `.` held |
@@ -81,8 +91,11 @@ The full guide is at [lbppc.com/getting-started](https://lbppc.com/getting-start
   | Move button | touchpad click or R3 | right button | |
   | Select | L3 | | |
 
-  The face buttons and Options are the Move's own. While the option is on, the controller's touchpad is the
-  Move's, not the game's. See [docs/move-mouse-research.md](docs/move-mouse-research.md) for how it works.
+  On the controller: slide one finger on the touchpad to point, hold R2 to grab what the Move points at, and
+  slide two fingers up or down to twist it (a full turn takes about two sweeps). The face buttons and Options
+  are the Move's own; the rest of the controller (sticks, R1, L1, L2) keeps its usual job. While the option
+  is on, the controller's touchpad is the Move's, not the game's. With a laptop's touchpad, a two-finger
+  scroll is the wheel. See [docs/move-mouse-research.md](docs/move-mouse-research.md) for how it works.
 
 ## Known issues
 
