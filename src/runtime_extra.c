@@ -9,6 +9,7 @@
 #include "gpu/bbgpu.h"
 #include "runtime_jpeg_codec.h"
 #include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,41 +92,150 @@ static ABI int32_t rtc_add_minutes(uint64_t *out,const uint64_t *in,int64_t minu
     return ORBIS_OK;
 }
 
-/* PlayStation Camera: never attached. */
+/* PlayStation Camera, Move and Move tracker. Without move_from_mouse: no camera, no Move.
+ * With it (input.ini move_from_mouse = on), one Move for user 1, pointed by the mouse
+ * (runtime_move_pointer), as LBP3 1.28 reads it (docs/move-mouse-research.md):
+ *   - its tracker thread waits for sceCameraIsAttached, opens and starts the camera, and calls
+ *     sceMoveTrackerGetState for each connected Move only while sceCameraGetFrameData succeeds;
+ *   - sceMoveGetDeviceInfo 0 is connected; sceMoveReadStateRecent gives 0x40-byte SceMoveData;
+ *   - SceMoveTrackerState is 0xa0 bytes: position (mm) at +0x00, orientation quaternion (x,y,z,w)
+ *     at +0x24, the SceMoveData at +0x60 (its buttons at +0x78). The rest is not known; zero. */
 static int camera_seen;
+static int move_on(void) { RuntimeMovePointer p; return runtime_move_pointer(&p); }
 static ABI int32_t camera_attached(int32_t index) {
+    if (index) return CAMERA_PARAM;
+    if (move_on()) { note_once(&camera_seen,"Camera: a virtual camera for the mouse's Move"); return 1; }
     note_once(&camera_seen,"Camera: none attached");
-    return index ? CAMERA_PARAM : 0;
+    return 0;
 }
 static ABI int32_t camera_open(int32_t user,int32_t type,int32_t index,void *param) {
-    (void)user; (void)type; (void)index; (void)param;
-    return CAMERA_NOT_CONNECTED;
+    (void)user; (void)type; (void)param;
+    if (index) return CAMERA_PARAM;
+    return move_on() ? 1 : CAMERA_NOT_CONNECTED;
 }
-static ABI int32_t camera_not_open(void) { return CAMERA_NOT_INIT; }
+static ABI int32_t camera_not_open(void) { return move_on() ? ORBIS_OK : CAMERA_NOT_INIT; }
 
-/* Move: the library works, no controller is ever connected. */
+/* PS3 layout (RPCS3 cellGem.h); LBP3 maps bits 0..7 the same way (0x62ec0). */
+#define MOVE_SELECT 0x01
+#define MOVE_T 0x02
+#define MOVE_MOVE 0x04
+#define MOVE_START 0x08
+#define MOVE_TRIANGLE 0x10
+#define MOVE_CIRCLE 0x20
+#define MOVE_CROSS 0x40
+#define MOVE_SQUARE 0x80
+#define MOVE_DATA_SIZE 0x40
+#define MOVE_HANDLE 0x30b0000
+#define MOUSE_LEFT 0x1
+#define MOUSE_MIDDLE 0x2
+#define MOUSE_RIGHT 0x4
+
+/* The Move's SceMoveData from the pointer's buttons: the pad's face buttons and Options as the
+ * Move's own, R2 or the left mouse button as T (the trigger, full), middle mouse as Cross. */
+static void move_data(const RuntimeMovePointer *p,uint8_t *out,int32_t count) {
+    memset(out,0,MOVE_DATA_SIZE);
+    const float accel[3]={0.0f,1.0f,0.0f}; /* still, upright: gravity */
+    memcpy(out,accel,sizeof(accel));
+    uint16_t b=0, trigger=0;
+    const uint32_t pad=p->pad_buttons, m=p->captured ? p->mouse_buttons : 0;
+    if (pad&0x1000) b|=MOVE_TRIANGLE;
+    if (pad&0x2000) b|=MOVE_CIRCLE;
+    if ((pad&0x4000) || (m&MOUSE_MIDDLE)) b|=MOVE_CROSS;
+    if (pad&0x8000) b|=MOVE_SQUARE;
+    if (pad&0x0008) b|=MOVE_START;
+    /* The Move button: the touchpad clicked, R3, or the right mouse button. Not R1, which keeps
+     * its own job (as the Move button it made Sackboy jump). L3 is Select: LBP3 has no use for
+     * L3/R3 or the touchpad click while a Move is in play. */
+    if (pad&0x0002) b|=MOVE_SELECT;
+    if ((pad&0x100000) || (pad&0x0004) || (m&MOUSE_RIGHT)) b|=MOVE_MOVE;
+    if ((pad&0x0200) || (m&MOUSE_LEFT)) { b|=MOVE_T; trigger=255; }
+    memcpy(out+0x18,&b,2);
+    memcpy(out+0x1a,&trigger,2);
+    const int64_t ts=(int64_t)p->timestamp;
+    memcpy(out+0x30,&ts,8);
+    memcpy(out+0x38,&count,4);
+    const float temperature=25.0f;
+    memcpy(out+0x3c,&temperature,4);
+}
+
 static ABI int32_t move_init(void) { return ORBIS_OK; }
 static ABI int32_t move_open(int32_t user,int32_t type,int32_t index) {
     (void)user; (void)type;
     if (index<0 || index>1) return MOVE_INVALID_ARG;
-    return 0x30b0000+index;
+    return MOVE_HANDLE+index;
 }
 static ABI int32_t move_close(int32_t handle) { (void)handle; return ORBIS_OK; }
+static int move_connected(int32_t handle) { return handle==MOVE_HANDLE && move_on(); }
+static int move_seen;
 static ABI int32_t move_device_info(int32_t handle,void *info) {
-    (void)handle;
     if (info) memset(info,0,16);
-    return MOVE_NO_CONTROLLER;
+    if (!move_connected(handle)) return MOVE_NO_CONTROLLER;
+    note_once(&move_seen,"Move: the mouse's Move connected (user 1)");
+    if (info) { const float radius=22.5f; memcpy(info,&radius,4); } /* the sphere's radius, mm */
+    return ORBIS_OK;
 }
+static int32_t move_count;
 static ABI int32_t move_read_recent(int32_t handle,int64_t timestamp,void *states,int32_t *count) {
-    (void)handle; (void)timestamp; (void)states;
     if (count) *count=0;
-    return MOVE_NO_CONTROLLER;
+    RuntimeMovePointer p;
+    if (!move_connected(handle) || !runtime_move_pointer(&p)) return MOVE_NO_CONTROLLER;
+    if (!states || !count) return MOVE_INVALID_ARG;
+    if ((int64_t)p.timestamp<=timestamp) return ORBIS_OK; /* nothing newer */
+    move_data(&p,(uint8_t*)states,++move_count);
+    *count=1;
+    return ORBIS_OK;
 }
 
-/* Move tracker (positions from the camera image): nothing to track without a camera or controller. */
-static ABI int32_t tracker_memory(uint32_t *size) { if (size) *size=0x10000; return ORBIS_OK; }
+/* Move tracker: the pointer as a Move held MOVE_DISTANCE mm in front of the camera, moved
+ * within MOVE_REACH_X/Y mm of its centre and turned toward where it points. */
 #define MOVE_INVALID_HANDLE ((int32_t)0x80EE0004)
-static ABI int32_t tracker_no_state(void) { return MOVE_INVALID_HANDLE; }
+#define MOVE_TRACKER_STATE_SIZE 0xa0
+static float move_env(const char *name,float fallback) {
+    const char *v=getenv(name); return v && *v ? (float)atof(v) : fallback;
+}
+static ABI int32_t tracker_memory(uint32_t *size) { if (size) *size=0x10000; return ORBIS_OK; }
+static ABI int32_t tracker_get_state(int32_t handle,int64_t timestamp,void *state) {
+    (void)timestamp;
+    RuntimeMovePointer p;
+    if (!move_connected(handle) || !runtime_move_pointer(&p)) return MOVE_INVALID_HANDLE;
+    if (!state) return MOVE_INVALID_ARG;
+    uint8_t *s=(uint8_t*)state;
+    memset(s,0,MOVE_TRACKER_STATE_SIZE);
+    /* BB_MOVE_REACH_X/Y, BB_MOVE_DISTANCE (mm) and BB_MOVE_TURN (radians at the edge) for tuning. */
+    const float pos[3]={p.x*move_env("BB_MOVE_REACH_X",400.0f),p.y*move_env("BB_MOVE_REACH_Y",250.0f),
+                        move_env("BB_MOVE_DISTANCE",1500.0f)};
+    memcpy(s,pos,sizeof(pos));
+    const float turn=move_env("BB_MOVE_TURN",0.6f);
+    const float yaw=-p.x*turn*0.5f, pitch=p.y*turn*0.5f; /* half angles */
+    const float cy=cosf(yaw), sy=sinf(yaw), cp=cosf(pitch), sp=sinf(pitch);
+    const float a[4]={sp*cy, cp*sy, -sp*sy, cp*cy}; /* yaw about y, then pitch about x: x,y,z,w */
+    /* Then the twist about the Move's own axis: BB_MOVE_ROLL_AXIS 0=x, 1=y, 2=z (default, toward
+     * the screen), BB_MOVE_ROLL_SIGN 1 or -1 to turn the other way. */
+    const int axis=(int)move_env("BB_MOVE_ROLL_AXIS",2.0f);
+    const float half=p.roll*move_env("BB_MOVE_ROLL_SIGN",1.0f)*0.5f;
+    float r[4]={0.0f,0.0f,0.0f,cosf(half)};
+    r[axis>=0 && axis<=2 ? axis : 2]=sinf(half);
+    const float q[4]={a[3]*r[0]+a[0]*r[3]+a[1]*r[2]-a[2]*r[1],   /* a*r (Hamilton product) */
+                      a[3]*r[1]-a[0]*r[2]+a[1]*r[3]+a[2]*r[0],
+                      a[3]*r[2]+a[0]*r[1]-a[1]*r[0]+a[2]*r[3],
+                      a[3]*r[3]-a[0]*r[0]-a[1]*r[1]-a[2]*r[2]};
+    memcpy(s+0x24,q,sizeof(q));
+    move_data(&p,s+0x60,move_count);
+    /* +0x98: bit 0 set is a tracked Move. LBP3 shows its Move icon with a red X for a connected
+     * Move whose bit 0 is clear (0x62fe0, used by 0x530ba0), so this is the tracker's own status,
+     * not SceMoveData's count it overlays. */
+    const uint32_t tracked=1;
+    memcpy(s+0x98,&tracked,4);
+    /* BB_MOVE_LOG=1: once a second, what the game is being given. */
+    static uint64_t last_log;
+    if (getenv("BB_MOVE_LOG") && p.timestamp-last_log>1000000) {
+        last_log=p.timestamp;
+        uint16_t b; memcpy(&b,s+0x78,2);
+        printf("Runtime: Move tracker read: pointer %.2f,%.2f roll %.2f axis %d captured=%d buttons=%#x pos %.0f,%.0f,%.0f mm\n",
+               p.x,p.y,p.roll,axis,p.captured,b,pos[0],pos[1],pos[2]);
+    }
+    return ORBIS_OK;
+}
 
 /* Live streaming: never broadcasting, no viewers' messages. */
 static ABI int32_t ok_void(void) { return ORBIS_OK; }
@@ -1118,7 +1228,7 @@ static const RuntimeExport exports[]={
     {"sceMoveGetDeviceInfo",move_device_info}, {"sceMoveReadStateRecent",move_read_recent},
     {"sceMoveTrackerGetWorkingMemorySize",tracker_memory}, {"sceMoveTrackerInit",ok_void},
     {"sceMoveTrackerTerm",ok_void}, {"sceMoveTrackerControllersUpdate",ok_void},
-    {"sceMoveTrackerCameraUpdate",ok_void}, {"sceMoveTrackerGetState",tracker_no_state},
+    {"sceMoveTrackerCameraUpdate",ok_void}, {"sceMoveTrackerGetState",tracker_get_state},
     {"sceGameLiveStreamingInitialize",ok_void}, {"sceGameLiveStreamingTerminate",ok_void},
     {"sceGameLiveStreamingEnableLiveStreaming",ok_void}, {"sceGameLiveStreamingGetCurrentStatus",ok_zero_out},
     {"sceGameLiveStreamingGetProgramInfo",ok_zero_out},

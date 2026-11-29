@@ -77,6 +77,8 @@ typedef struct {
     /* Applied to the mouse motion itself: */
     int invert_x, invert_y;   /* mouse_invert_x / mouse_invert_y = on | off (default) */
     float sensitivity_y;      /* mouse_sensitivity_y: vertical as a multiple of horizontal, 1.0 */
+    int move;                 /* move_from_mouse = on | off (default): a PlayStation Move pointed by the mouse
+                                 (captured, F7) or the controller's touchpad (runtime_extra.c) */
 } MouseParams;
 
 /* The mouse motion's multipliers from MouseParams: -1 for an inverted axis, the vertical one

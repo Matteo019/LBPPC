@@ -401,6 +401,11 @@ static void ParseLine(ParseState *state, char *line) {
         ParseOnOff(cfg, input_raw, EqualsCaseInsensitive(output_raw, "mouse_invert_x") ? &cfg->mouse.invert_x : &cfg->mouse.invert_y);
         return;
     }
+    if (EqualsCaseInsensitive(output_raw, "move_from_mouse")) {
+        if (!state->hotkeys_pass) return;
+        ParseOnOff(cfg, input_raw, &cfg->mouse.move);
+        return;
+    }
     if (EqualsCaseInsensitive(output_raw, "mouse_sensitivity_y")) {
         if (!state->hotkeys_pass) return;
         ParseMouseSensitivityY(cfg, input_raw);
@@ -598,6 +603,10 @@ void input_config_defaults(InputConfig *out) {
 "# Or the mouse as the touchpad, for touch Create Mode: move = finger, left button = press,\n" \
 "# wheel = spread/pinch (size), ctrl + wheel = twist (rotate)\n" \
 "# mouse_to_joystick = touchpad\n" \
+"# Or a PlayStation Move pointed by the mouse (Move Pack): move = point, left = T (trigger),\n" \
+"# right = Move button, middle = Cross, wheel or comma/period = twist; capture with F7.\n" \
+"# The controller's touchpad points it too: one finger = point, two fingers up/down = twist\n" \
+"# move_from_mouse = on\n" \
 "mouse_movement_params = 0.5, 1, 0.125\n"
 
 #define DEFAULT_MOUSE_BUTTONS \

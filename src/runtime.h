@@ -84,6 +84,13 @@ uintptr_t runtime_audio_resolve(const char *name);
 void runtime_audio_report(void);
 uintptr_t runtime_pad_resolve(const char *name);
 void runtime_pad_report(void);
+/* move_from_mouse (input.ini): a PlayStation Move pointed by the mouse or the controller's
+ * touchpad (runtime_pad.c), read by runtime_extra.c's Move, Move tracker and camera. x/y are the
+ * pointer, -1..1 (right and up positive); roll is the twist about the Move's own axis, radians;
+ * buttons are the pad's (DualShock 4 bits) and, while captured (F7), the mouse's. Returns 0 when
+ * move_from_mouse is off. */
+typedef struct { float x, y, roll; uint32_t pad_buttons; uint32_t mouse_buttons; int captured; uint64_t timestamp; } RuntimeMovePointer;
+int runtime_move_pointer(RuntimeMovePointer *out);
 uintptr_t runtime_rtc_resolve(const char *name);
 const char *runtime_file_user_dir(void);
 void runtime_savedata_configure(const char *title);
